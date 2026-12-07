@@ -1,21 +1,38 @@
 /* NJU EatWhat — MD3 Expressive / 全屏地图 + 内容浮窗 / 无图版 / 纯静态 / GitHub Pages
  * Place {id,name,lat,lng,hours,phone,foods[]} / Food {id,name,price,tags,desc,createdAt,reviews[]}
  * Review {id,user,taste,portion,value,queue,text,createdAt}
+ *
+ * 结构：配置与状态 → DOM 缓存 → 工具 → 主题 → 地理/营业 → 地图 → 存储 →
+ * 筛选快照 → 图钉同步 → 列表渲染 → 详情弹窗 → 新建 → 浮窗折叠 → 工具栏 → 启动
+ * 性能要点：筛选只刷列表不碰图钉；距离/评分按次预计算；标签下拉按签名更新；搜索防抖。
  */
+
+// ---------- 1. 配置与状态 ----------
 const LS_KEY = 'njeatwhat_v2';
 const MINE_KEY = 'njeatwhat_mine_v2';
 const THEME_KEY = 'njeatwhat_theme';
 const MERGE_M = 30;
 const NJU = [32.1145, 118.9530];
 const BAYES_M = 3.5, BAYES_C = 3;
+const SEARCH_DEBOUNCE_MS = 120;
 
 let DB = { places: [] };
 let MINE = { want: [], eaten: [], fav: [] };
 let markers = new Map();
 let addMode = false;
 let mode = 'list';
+let tagSig = '';
 
+// ---------- 2. DOM 缓存（静态节点只查一次） ----------
 const $ = (s) => document.querySelector(s);
+const el = {
+  q: $('#q'), sort: $('#sort'), filterTag: $('#filter-tag'), filterPrice: $('#filter-price'),
+  filterDist: $('#filter-dist'), filterMine: $('#filter-mine'), filterOpen: $('#filter-open'),
+  tabList: $('#tab-list'), tabTop: $('#tab-top'), placeList: $('#place-list'), topList: $('#top-list'),
+  snack: $('#snackbar'), themeBtn: $('#btn-theme'), pane: $('#info-pane'), grabber: $('#grabber'),
+};
+
+// ---------- 3. 工具 ----------
 const esc = (s = '') => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = (p = 'id') => p + '_' + Math.random().toString(36).slice(2, 9);
 const distM = (a, b, c, d) => { const R = 6371000, r = x => x * Math.PI / 180; const h = Math.sin(r(c - a) / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(r(d - b) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
@@ -23,38 +40,40 @@ const overall = (r) => ((+r.taste || 0) + (+r.portion || 0) + (+r.value || 0) + 
 const bayes = (f) => { const n = f.reviews?.length || 0; if (!n) return null; const s = f.reviews.reduce((a, x) => a + overall(x), 0); return (BAYES_C * BAYES_M + s) / (BAYES_C + n); };
 const dimAvg = (f, k) => { const n = f.reviews?.length || 0; if (!n) return null; return f.reviews.reduce((a, x) => a + (+x[k] || 0), 0) / n; };
 const distNJU = (p) => Math.round(distM(NJU[0], NJU[1], p.lat, p.lng));
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 let snackTimer = null;
 function snackbar(msg) {
-  const el = $('#snackbar');
-  el.textContent = msg; el.classList.add('show');
-  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  el.snack.textContent = msg; el.snack.classList.add('show');
+  clearTimeout(snackTimer); snackTimer = setTimeout(() => el.snack.classList.remove('show'), 2600);
 }
 
+// ---------- 4. 主题 ----------
 function initTheme() {
   const saved = localStorage.getItem(THEME_KEY);
   const root = document.documentElement;
   const apply = (t) => {
     root.dataset.theme = t;
-    const ic = $('#btn-theme').querySelector('.ms');
+    const ic = el.themeBtn.querySelector('.ms');
     if (ic) ic.textContent = t === 'dark' ? 'light_mode' : 'dark_mode';
   };
   if (saved === 'light' || saved === 'dark') { apply(saved); }
   else if (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) { apply('dark'); }
   else { apply('light'); }
-  $('#btn-theme').onclick = () => {
+  el.themeBtn.onclick = () => {
     const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
     localStorage.setItem(THEME_KEY, next); apply(next);
     snackbar(next === 'dark' ? '深色' : '浅色');
   };
 }
 
+// ---------- 5. 地理 / 营业时间 ----------
 function parseHours(h) {
   const m = /^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$/.exec((h || '').trim());
   if (!m) return null;
   return { a: +m[1] * 60 + +m[2], b: +m[3] * 60 + +m[4] };
 }
-function openState(place, now = new Date()) {
+function openState(place, now) {
   const h = parseHours(place.hours);
   if (!h) return { st: 'unknown', label: place.hours ? `⏰ ${esc(place.hours)}` : '⏰ 未知' };
   const cur = now.getHours() * 60 + now.getMinutes();
@@ -62,7 +81,7 @@ function openState(place, now = new Date()) {
   return { st: open ? 'open' : 'closed', label: `${open ? '● 营业中' : '○ 休息中'} ${esc(place.hours)}` };
 }
 
-// ---------- map ----------
+// ---------- 6. 地图 ----------
 const map = L.map('map', { zoomControl: true }).setView(NJU, 16);
 const gaode = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', { subdomains: '1234', maxZoom: 18, attribution: '© 高德 AutoNavi' });
 const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' });
@@ -96,7 +115,7 @@ async function guessName(ll) {
   return '';
 }
 
-// ---------- storage ----------
+// ---------- 7. 存储（写操作只走 commit*，自动配对刷新范围） ----------
 async function load() {
   try { const raw = localStorage.getItem(LS_KEY); if (raw) { DB = JSON.parse(raw); } else throw 0; }
   catch {
@@ -119,115 +138,153 @@ const hasMine = (kind, fid) => (MINE[kind] || []).includes(fid);
 function toggleMine(kind, fid) {
   const s = new Set(MINE[kind] || []);
   if (s.has(fid)) { s.delete(fid); } else { s.add(fid); }
-  MINE[kind] = [...s]; save(); render();
+  MINE[kind] = [...s]; commitLists();
 }
+function commitLists() { save(); renderList(); }
+function commitAll() { save(); renderMarkers(); renderList(); }
 
-// ---------- filter / sort ----------
-function allTags() { const s = new Set(); DB.places.forEach(p => p.foods.forEach(f => (f.tags || []).forEach(t => s.add(t)))); return [...s].sort(); }
-function passFilters(p, f) {
-  const q = $('#q').value.trim().toLowerCase(), tag = $('#filter-tag').value;
-  const maxP = +$('#filter-price').value || 0, maxD = +$('#filter-dist').value || 0;
-  const mine = $('#filter-mine').value, openOnly = $('#filter-open').checked;
-  if (q && !((f.name + (f.desc || '') + p.name + (f.tags || []).join(' ')).toLowerCase().includes(q))) return false;
-  if (tag && !(f.tags || []).includes(tag)) return false;
-  if (maxP && (+f.price || 1e9) > maxP) return false;
-  if (maxD && distNJU(p) > maxD) return false;
-  if (mine && !hasMine(mine, f.id)) return false;
-  if (openOnly && openState(p).st !== 'open') return false;
-  return true;
+// ---------- 8. 筛选快照（每轮渲染只读一次 DOM，距离/评分按次预计算） ----------
+function currentFilters() {
+  return {
+    q: el.q.value.trim().toLowerCase(), tag: el.filterTag.value,
+    maxP: +el.filterPrice.value || 0, maxD: +el.filterDist.value || 0,
+    mine: el.filterMine.value, openOnly: el.filterOpen.checked, sort: el.sort.value,
+  };
 }
-function sortFoods(arr, placeOf) {
-  const sort = $('#sort').value;
-  const getP = (f) => placeOf ? placeOf(f) : DB.places.find(p => p.foods.includes(f));
-  arr.sort((a, b) => {
-    if (sort === 'reviews_desc') return (b.reviews?.length || 0) - (a.reviews?.length || 0);
-    if (sort === 'price_asc') return (+a.price || 1e9) - (+b.price || 1e9);
-    if (sort === 'price_desc') return (+b.price || -1) - (+a.price || -1);
-    if (sort === 'distance_asc') return distNJU(getP(a)) - distNJU(getP(b));
-    if (sort === 'newest') return (b.createdAt || '').localeCompare(a.createdAt || '');
-    return (bayes(b) ?? -1) - (bayes(a) ?? -1);
+function collectFoods(fs, now) {
+  const distCache = new Map(), scoreCache = new Map();
+  const dist = (p) => { let d = distCache.get(p.id); if (d === undefined) { d = distNJU(p); distCache.set(p.id, d); } return d; };
+  const score = (f) => { let s = scoreCache.get(f.id); if (s === undefined) { s = bayes(f); scoreCache.set(f.id, s); } return s; };
+  const pool = [];
+  for (const p of DB.places) {
+    const st = openState(p, now), d = dist(p);
+    for (const f of p.foods) {
+      if (fs.q && !((f.name + (f.desc || '') + p.name + (f.tags || []).join(' ')).toLowerCase().includes(fs.q))) continue;
+      if (fs.tag && !(f.tags || []).includes(fs.tag)) continue;
+      if (fs.maxP && (+f.price || 1e9) > fs.maxP) continue;
+      if (fs.maxD && d > fs.maxD) continue;
+      if (fs.mine && !hasMine(fs.mine, f.id)) continue;
+      if (fs.openOnly && st.st !== 'open') continue;
+      pool.push({ p, f, st, d, s: score(f) });
+    }
+  }
+  const by = fs.sort;
+  pool.sort((a, b) => {
+    if (by === 'reviews_desc') return (b.f.reviews?.length || 0) - (a.f.reviews?.length || 0);
+    if (by === 'price_asc') return (+a.f.price || 1e9) - (+b.f.price || 1e9);
+    if (by === 'price_desc') return (+b.f.price || -1) - (+a.f.price || -1);
+    if (by === 'distance_asc') return a.d - b.d;
+    if (by === 'newest') return (b.f.createdAt || '').localeCompare(a.f.createdAt || '');
+    return (b.s ?? -1) - (a.s ?? -1);
   });
-  return arr;
+  return pool;
+}
+function allTags() { const s = new Set(); for (const p of DB.places) for (const f of p.foods) for (const t of (f.tags || [])) s.add(t); return [...s].sort(); }
+function refreshTags() {
+  const tags = allTags(), sig = tags.join('');
+  if (sig === tagSig) return;
+  tagSig = sig;
+  const cur = el.filterTag.value;
+  el.filterTag.innerHTML = '<option value="">全部标签</option>' + tags.map(t => `<option>${esc(t)}</option>`).join('');
+  if (tags.includes(cur)) el.filterTag.value = cur;
 }
 
-// ---------- render ----------
+// ---------- 9. 图钉同步（地点结构变化时才调，不跟筛选联动） ----------
+function renderMarkers() {
+  const seen = new Set(), now = new Date();
+  for (const p of DB.places) {
+    seen.add(p.id);
+    const st = openState(p, now);
+    const html = `<b>${esc(p.name)}</b><br/>${p.foods.length} 种 · ${st.label}`;
+    let m = markers.get(p.id);
+    if (!m) {
+      m = L.marker([p.lat, p.lng]).addTo(map);
+      m.on('click', () => document.querySelector(`[data-place="${p.id}"]`)?.scrollIntoView({ behavior: 'smooth' }));
+      markers.set(p.id, m);
+    } else {
+      m.setLatLng([p.lat, p.lng]);
+    }
+    const pop = m.getPopup();
+    if (pop) pop.setContent(html); else m.bindPopup(html);
+  }
+  for (const [id, m] of markers) if (!seen.has(id)) { m.remove(); markers.delete(id); }
+}
+
+// ---------- 10. 列表渲染（筛选/排序/搜索只走这里） ----------
 function mineBadges(fid) {
   return `${hasMine('want', fid) ? '❤️' : ''}${hasMine('eaten', fid) ? '✅' : ''}${hasMine('fav', fid) ? '⭐' : ''}`;
 }
-function foodRow(p, f) {
-  const b = bayes(f);
+function foodRow(p, f, s) {
   const row = document.createElement('div'); row.className = 'food-row';
   row.setAttribute('role', 'button'); row.setAttribute('tabindex', '0');
-  row.setAttribute('aria-label', `${f.name}，${b == null ? '暂无评分' : b.toFixed(1) + '星'}，${f.reviews?.length || 0}条评价`);
+  row.setAttribute('aria-label', `${f.name}，${s == null ? '暂无评分' : s.toFixed(1) + '星'}，${f.reviews?.length || 0}条评价`);
   row.innerHTML = `<div class="t"><b>${esc(f.name)} <span class="badges">${mineBadges(f.id)}</span></b>
     <span class="s">${f.price ? ('¥' + esc(f.price) + ' · ') : ''}${(f.tags || []).map(t => `#${esc(t)}`).join(' ') || '无标签'} · 💬${f.reviews?.length || 0}</span></div>
-    <div class="score">${b == null ? '–' : b.toFixed(1) + '★'}</div>`;
+    <div class="score">${s == null ? '–' : s.toFixed(1) + '★'}</div>`;
   row.onclick = () => openFood(p.id, f.id);
   row.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFood(p.id, f.id); } };
   return row;
 }
-function render() {
-  const sel = $('#filter-tag'), cur = sel.value;
-  sel.innerHTML = '<option value="">全部标签</option>' + allTags().map(t => `<option>${esc(t)}</option>`).join('');
-  if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
-  markers.forEach(m => m.remove()); markers.clear();
-  const list = $('#place-list'), top = $('#top-list');
-  list.innerHTML = ''; top.innerHTML = '';
-  $('#tab-list').classList.toggle('active', mode === 'list');
-  $('#tab-top').classList.toggle('active', mode === 'top');
-  $('#tab-list').setAttribute('aria-selected', String(mode === 'list'));
-  $('#tab-top').setAttribute('aria-selected', String(mode === 'top'));
-  list.classList.toggle('hidden', mode !== 'list');
-  top.classList.toggle('hidden', mode !== 'top');
-
-  if (mode === 'top') {
-    const all = [];
-    DB.places.forEach(p => p.foods.forEach(f => { if (passFilters(p, f)) all.push([p, f]); }));
-    all.sort((a, b) => (bayes(b[1]) ?? -1) - (bayes(a[1]) ?? -1));
-    all.slice(0, 10).forEach(([p, f], i) => {
-      const b = bayes(f);
-      const el = document.createElement('div'); el.className = 'rank';
-      el.setAttribute('role', 'button'); el.setAttribute('tabindex', '0');
-      el.innerHTML = `<div class="no">${i + 1}</div><div class="t"><b>${esc(f.name)}</b><div class="s">${esc(p.name)} · ${f.price ? '¥' + esc(f.price) + ' · ' : ''}💬${f.reviews?.length || 0} ${mineBadges(f.id)}</div></div><div class="score">${b == null ? '–' : b.toFixed(1) + '★'}</div>`;
-      el.onclick = () => openFood(p.id, f.id);
-      el.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFood(p.id, f.id); } };
-      top.appendChild(el);
+function renderList() {
+  const fs = currentFilters(), now = new Date();
+  const showTop = mode === 'top';
+  el.tabList.classList.toggle('active', !showTop);
+  el.tabTop.classList.toggle('active', showTop);
+  el.tabList.setAttribute('aria-selected', String(!showTop));
+  el.tabTop.setAttribute('aria-selected', String(showTop));
+  el.placeList.classList.toggle('hidden', showTop);
+  el.topList.classList.toggle('hidden', !showTop);
+  el.placeList.innerHTML = ''; el.topList.innerHTML = '';
+  refreshTags();
+  if (showTop) {
+    const pool = collectFoods(fs, now).slice(0, 10);
+    pool.forEach(({ p, f, s }, i) => {
+      const item = document.createElement('div'); item.className = 'rank';
+      item.setAttribute('role', 'button'); item.setAttribute('tabindex', '0');
+      item.innerHTML = `<div class="no">${i + 1}</div><div class="t"><b>${esc(f.name)}</b><div class="s">${esc(p.name)} · ${f.price ? '¥' + esc(f.price) + ' · ' : ''}💬${f.reviews?.length || 0} ${mineBadges(f.id)}</div></div><div class="score">${s == null ? '–' : s.toFixed(1) + '★'}</div>`;
+      item.onclick = () => openFood(p.id, f.id);
+      item.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openFood(p.id, f.id); } };
+      el.topList.appendChild(item);
     });
-    if (!top.children.length) top.innerHTML = '<div class="muted" style="padding:16px">暂无数据</div>';
+    if (!pool.length) el.topList.innerHTML = '<div class="muted" style="padding:16px">暂无数据</div>';
     return;
   }
-  DB.places.forEach(p => {
-    const foods = sortFoods(p.foods.filter(f => passFilters(p, f)));
-    const filtering = $('#q').value || $('#filter-tag').value || $('#filter-price').value || $('#filter-dist').value || $('#filter-mine').value || $('#filter-open').checked;
-    if (filtering && !foods.length) return;
-    const st = openState(p);
-    const m = L.marker([p.lat, p.lng]).addTo(map).bindPopup(`<b>${esc(p.name)}</b><br/>${p.foods.length} 种 · ${st.label}`);
-    m.on('click', () => document.querySelector(`[data-place="${p.id}"]`)?.scrollIntoView({ behavior: 'smooth' }));
-    markers.set(p.id, m);
-    const el = document.createElement('div'); el.className = 'place-card'; el.dataset.place = p.id;
+  const pool = collectFoods(fs, now);
+  const filtering = fs.q || fs.tag || fs.maxP || fs.maxD || fs.mine || fs.openOnly;
+  const byPlace = new Map();
+  for (const e of pool) {
+    if (!byPlace.has(e.p.id)) byPlace.set(e.p.id, { p: e.p, st: e.st, d: e.d, items: [] });
+    byPlace.get(e.p.id).items.push(e);
+  }
+  for (const p of DB.places) {
+    const g = byPlace.get(p.id);
+    if (filtering && !g) continue;
+    const st = g ? g.st : openState(p, now);
+    const d = g ? g.d : distNJU(p);
+    const card = document.createElement('div'); card.className = 'place-card'; card.dataset.place = p.id;
     const nav = `https://uri.amap.com/marker?position=${p.lng},${p.lat}&name=${encodeURIComponent(p.name)}`;
-    el.innerHTML = `<h4><span class="dot ${st.st}"></span>${esc(p.name)}</h4>
-      <div class="meta"><span>${st.label}</span><span>${distNJU(p)}m</span>${p.phone ? `<span>${esc(p.phone)}</span>` : ''}</div>
+    card.innerHTML = `<h4><span class="dot ${st.st}"></span>${esc(p.name)}</h4>
+      <div class="meta"><span>${st.label}</span><span>${d}m</span>${p.phone ? `<span>${esc(p.phone)}</span>` : ''}</div>
       <div class="meta"><a href="#" data-act="locate">定位</a><a href="${nav}" target="_blank" rel="noopener">导航</a><a href="#" data-act="addfood">+ 加食物</a><a href="#" data-act="edithours">改时间/电话</a></div>
       <div class="foods"></div>`;
-    const box = el.querySelector('.foods');
-    (filtering ? foods : p.foods).forEach(f => box.appendChild(foodRow(p, f)));
-    el.querySelector('[data-act=locate]').onclick = (e) => { e.preventDefault(); map.flyTo([p.lat, p.lng], 17); markers.get(p.id)?.openPopup(); };
-    el.querySelector('[data-act=addfood]').onclick = (e) => { e.preventDefault(); quickAddFood(p); };
-    el.querySelector('[data-act=edithours]').onclick = (e) => {
+    const box = card.querySelector('.foods');
+    (filtering && g ? g.items : p.foods.map(f => ({ f, s: bayes(f) }))).forEach(({ f, s }) => box.appendChild(foodRow(p, f, s)));
+    card.querySelector('[data-act=locate]').onclick = (e) => { e.preventDefault(); map.flyTo([p.lat, p.lng], 17); markers.get(p.id)?.openPopup(); };
+    card.querySelector('[data-act=addfood]').onclick = (e) => { e.preventDefault(); quickAddFood(p); };
+    card.querySelector('[data-act=edithours]').onclick = (e) => {
       e.preventDefault();
       const h = prompt('营业时间', p.hours || '');
       if (h !== null) p.hours = h.trim();
       const ph = prompt('电话', p.phone || '');
       if (ph !== null) p.phone = ph.trim();
-      save(); render(); snackbar('已更新');
+      commitAll(); snackbar('已更新');
     };
-    list.appendChild(el);
-  });
-  if (!list.children.length) list.innerHTML = '<div class="muted" style="padding:16px">暂无结果</div>';
+    el.placeList.appendChild(card);
+  }
+  if (!el.placeList.children.length) el.placeList.innerHTML = '<div class="muted" style="padding:16px">暂无结果</div>';
 }
 
-// ---------- add ----------
+// ---------- 11. 新建地点 / 食物 ----------
 function quickAddFood(p) {
   $('#f-place-name').value = p.name; $('#f-hours').value = p.hours || ''; $('#f-phone').value = p.phone || '';
   $('#f-lat').value = p.lat.toFixed(6); $('#f-lng').value = p.lng.toFixed(6);
@@ -242,24 +299,24 @@ $('#form-place').addEventListener('submit', (e) => {
   const lat = +$('#f-lat').value, lng = +$('#f-lng').value;
   let place = nearestPlace(lat, lng);
   if (!place) { place = { id: uid('p'), name: pname, lat, lng, hours: $('#f-hours').value.trim(), phone: $('#f-phone').value.trim(), foods: [] }; DB.places.push(place); }
-  const food = {
+  place.foods.push({
     id: uid('f'), name: fname, price: $('#f-price').value ? +$('#f-price').value : null,
     tags: $('#f-tags').value.split(/[\s,，]+/).filter(Boolean).slice(0, 6),
     desc: $('#f-desc').value.trim(), createdAt: new Date().toISOString(), reviews: []
-  };
-  place.foods.push(food); save(); render();
+  });
+  commitAll();
   $('#dlg-place').close(); snackbar(`已收录「${fname}」`);
   map.flyTo([place.lat, place.lng], 17);
 });
 
-// ---------- detail + 多维评价 ----------
+// ---------- 12. 食物详情 + 多维评价 ----------
 const DIMS = [['taste', '口味'], ['portion', '分量'], ['value', '性价比'], ['queue', '排队/出餐']];
 function dimsHtml(f) {
   return DIMS.map(([k, n]) => { const v = dimAvg(f, k); return `<div class="dim"><span>${n}</span><div class="bar"><i style="width:${v == null ? 0 : v / 5 * 100}%"></i></div><span>${v == null ? '–' : v.toFixed(1)}</span></div>`; }).join('');
 }
 function openFood(pid, fid) {
   const p = DB.places.find(x => x.id === pid), f = p?.foods.find(x => x.id === fid); if (!f) return;
-  const b = bayes(f), st = openState(p);
+  const b = bayes(f), st = openState(p, new Date());
   const nav = `https://uri.amap.com/marker?position=${p.lng},${p.lat}&name=${encodeURIComponent(p.name)}`;
   $('#food-detail').innerHTML = `
     <h3>${esc(f.name)} <span class="muted">${esc(p.name)}</span></h3>
@@ -300,16 +357,16 @@ function openFood(pid, fid) {
     if (!confirm('删除该食物及其全部评价？')) return;
     p.foods = p.foods.filter(x => x.id !== fid);
     if (!p.foods.length) DB.places = DB.places.filter(x => x.id !== pid);
-    save(); render(); dlg.close(); snackbar('已删除');
+    commitAll(); dlg.close(); snackbar('已删除');
   };
   $('#d-edit').onclick = () => {
     const name = prompt('食物名称', f.name); if (name !== null && name.trim()) f.name = name.trim();
     const price = prompt('人均价格', f.price ?? ''); if (price !== null) f.price = price === '' ? null : +price;
     const tags = prompt('标签（空格分隔）', (f.tags || []).join(' ')); if (tags !== null) f.tags = tags.split(/[\s,，]+/).filter(Boolean);
     const desc = prompt('简介', f.desc || ''); if (desc !== null) f.desc = desc;
-    save(); render(); openFood(pid, fid); snackbar('已保存');
+    commitLists(); openFood(pid, fid); snackbar('已保存');
   };
-  document.querySelectorAll('[data-delrev]').forEach(a => a.onclick = (e) => { e.preventDefault(); f.reviews = f.reviews.filter(r => r.id !== a.dataset.delrev); save(); render(); openFood(pid, fid); });
+  document.querySelectorAll('[data-delrev]').forEach(a => a.onclick = (e) => { e.preventDefault(); f.reviews = f.reviews.filter(r => r.id !== a.dataset.delrev); commitLists(); openFood(pid, fid); });
   $('#r-submit').onclick = () => {
     const text = $('#r-text').value.trim();
     f.reviews.unshift({
@@ -317,54 +374,53 @@ function openFood(pid, fid) {
       taste: +$('#r-taste').value, portion: +$('#r-portion').value, value: +$('#r-value').value, queue: +$('#r-queue').value,
       text, createdAt: new Date().toISOString()
     });
-    save(); render(); openFood(pid, fid); snackbar('已发表');
+    commitLists(); openFood(pid, fid); snackbar('已发表');
   };
 }
 
-// ---------- 浮窗折叠/展开（拖拽小横条，点按切换） ----------
-const pane = $('#info-pane'), grabber = $('#grabber');
+// ---------- 13. 浮窗折叠/展开（拖拽小横条，点按切换） ----------
 function paneTopFor(collapsed) {
-  const cur = pane.classList.contains('collapsed');
-  pane.classList.add('no-anim');
-  pane.classList.toggle('collapsed', collapsed);
-  const t = pane.offsetTop;
-  pane.classList.toggle('collapsed', cur);
-  pane.classList.remove('no-anim');
+  const cur = el.pane.classList.contains('collapsed');
+  el.pane.classList.add('no-anim');
+  el.pane.classList.toggle('collapsed', collapsed);
+  const t = el.pane.offsetTop;
+  el.pane.classList.toggle('collapsed', cur);
+  el.pane.classList.remove('no-anim');
   return t;
 }
 function snapPane(toCollapsed, fromTop) {
-  const startTop = (fromTop ?? pane.offsetTop);
-  pane.style.top = '';
-  pane.classList.toggle('collapsed', toCollapsed);
-  grabber.setAttribute('aria-expanded', String(!toCollapsed));
-  const endTop = pane.offsetTop;
+  const startTop = (fromTop ?? el.pane.offsetTop);
+  el.pane.style.top = '';
+  el.pane.classList.toggle('collapsed', toCollapsed);
+  el.grabber.setAttribute('aria-expanded', String(!toCollapsed));
+  const endTop = el.pane.offsetTop;
   if (!toCollapsed) {
-    pane.classList.add('pop');
-    setTimeout(() => pane.classList.remove('pop'), 400);
+    el.pane.classList.add('pop');
+    setTimeout(() => el.pane.classList.remove('pop'), 320);
   }
   if (startTop === endTop) return;
-  pane.style.top = startTop + 'px';
-  pane.getBoundingClientRect();
-  pane.style.transition = 'top .34s cubic-bezier(.32,.72,0,1)';
-  pane.style.top = endTop + 'px';
+  el.pane.style.top = startTop + 'px';
+  el.pane.getBoundingClientRect();
+  el.pane.style.transition = 'top .26s cubic-bezier(.32,.72,0,1)';
+  el.pane.style.top = endTop + 'px';
   let done = false;
-  const finish = () => { if (done) return; done = true; pane.style.top = ''; pane.style.transition = ''; pane.removeEventListener('transitionend', finish); };
-  pane.addEventListener('transitionend', finish);
-  setTimeout(finish, 450);
+  const finish = () => { if (done) return; done = true; el.pane.style.top = ''; el.pane.style.transition = ''; el.pane.removeEventListener('transitionend', finish); };
+  el.pane.addEventListener('transitionend', finish);
+  setTimeout(finish, 350);
 }
 let drag = null;
-grabber.addEventListener('pointerdown', (e) => {
-  try { grabber.setPointerCapture(e.pointerId); } catch {}
-  const wasCollapsed = pane.classList.contains('collapsed');
+el.grabber.addEventListener('pointerdown', (e) => {
+  try { el.grabber.setPointerCapture(e.pointerId); } catch {}
+  const wasCollapsed = el.pane.classList.contains('collapsed');
   drag = {
-    startY: e.clientY, startTop: pane.offsetTop, wasCollapsed,
+    startY: e.clientY, startTop: el.pane.offsetTop, wasCollapsed,
     expTop: paneTopFor(false), colTop: paneTopFor(true),
     lastY: e.clientY, lastT: performance.now(), v: 0, moved: false
   };
-  pane.style.transition = 'none';
+  el.pane.style.transition = 'none';
   e.preventDefault();
 });
-grabber.addEventListener('pointermove', (e) => {
+el.grabber.addEventListener('pointermove', (e) => {
   if (!drag) return;
   const dy = e.clientY - drag.startY;
   if (Math.abs(dy) > 4) drag.moved = true;
@@ -372,40 +428,39 @@ grabber.addEventListener('pointermove', (e) => {
   drag.v = (e.clientY - drag.lastY) / Math.max(1, now - drag.lastT);
   drag.lastY = e.clientY; drag.lastT = now;
   const lo = Math.min(drag.expTop, drag.colTop), hi = Math.max(drag.expTop, drag.colTop);
-  pane.style.top = Math.min(hi, Math.max(lo, drag.startTop + dy)) + 'px';
-  const shouldCollapse = pane.offsetTop > (drag.expTop + drag.colTop) / 2;
-  if (shouldCollapse !== pane.classList.contains('collapsed')) {
-    pane.classList.toggle('collapsed', shouldCollapse);
-    grabber.setAttribute('aria-expanded', String(!shouldCollapse));
+  el.pane.style.top = Math.min(hi, Math.max(lo, drag.startTop + dy)) + 'px';
+  const shouldCollapse = el.pane.offsetTop > (drag.expTop + drag.colTop) / 2;
+  if (shouldCollapse !== el.pane.classList.contains('collapsed')) {
+    el.pane.classList.toggle('collapsed', shouldCollapse);
+    el.grabber.setAttribute('aria-expanded', String(!shouldCollapse));
   }
 });
 function endDrag() {
   if (!drag) return;
   const d = drag; drag = null;
-  pane.style.transition = '';
+  el.pane.style.transition = '';
   if (!d.moved) { snapPane(!d.wasCollapsed); return; }
   let toCollapsed;
   if (d.v > 0.45) toCollapsed = true;
   else if (d.v < -0.45) toCollapsed = false;
-  else toCollapsed = pane.offsetTop > (d.expTop + d.colTop) / 2;
-  snapPane(toCollapsed, pane.offsetTop);
+  else toCollapsed = el.pane.offsetTop > (d.expTop + d.colTop) / 2;
+  snapPane(toCollapsed, el.pane.offsetTop);
 }
-grabber.addEventListener('pointerup', endDrag);
-grabber.addEventListener('pointercancel', endDrag);
-grabber.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); snapPane(!pane.classList.contains('collapsed')); }
+el.grabber.addEventListener('pointerup', endDrag);
+el.grabber.addEventListener('pointercancel', endDrag);
+el.grabber.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); snapPane(!el.pane.classList.contains('collapsed')); }
 });
 
-// ---------- toolbar ----------
+// ---------- 14. 工具栏与启动 ----------
 $('#btn-fab-add').onclick = () => { addMode = !addMode; setFab(); };
 $('#btn-random').onclick = () => {
-  const pool = []; DB.places.forEach(p => p.foods.forEach(f => { if (passFilters(p, f)) pool.push([p, f]); }));
+  const pool = collectFoods(currentFilters(), new Date());
   const card = $('#random-card');
   if (!pool.length) { card.classList.remove('hidden'); card.innerHTML = '暂无符合筛选的食物'; return; }
-  const [p, f] = pool[Math.floor(Math.random() * pool.length)];
-  const b = bayes(f);
+  const { p, f, s } = pool[Math.floor(Math.random() * pool.length)];
   card.classList.remove('hidden');
-  card.innerHTML = `<h3>🎲 ${esc(f.name)}</h3><p>📍 ${esc(p.name)} · ${f.price ? ('¥' + esc(f.price) + ' · ') : ''}${b == null ? '暂无评分' : b.toFixed(1) + '★'}（${f.reviews?.length || 0}评）· ${distNJU(p)}m</p>
+  card.innerHTML = `<h3>🎲 ${esc(f.name)}</h3><p>📍 ${esc(p.name)} · ${f.price ? ('¥' + esc(f.price) + ' · ') : ''}${s == null ? '暂无评分' : s.toFixed(1) + '★'}（${f.reviews?.length || 0}评）· ${distNJU(p)}m</p>
     <button class="btn-filled" id="rc-go">查看详情</button> <button class="btn-text" id="rc-x">换一个</button> <button class="btn-text" id="rc-hide">收起</button>`;
   map.flyTo([p.lat, p.lng], 17); markers.get(p.id)?.openPopup();
   $('#rc-go').onclick = () => { card.classList.add('hidden'); openFood(p.id, f.id); };
@@ -419,14 +474,15 @@ $('#btn-export').onclick = () => {
 };
 $('#file-import').onchange = async (e) => {
   const f = e.target.files[0]; if (!f) return;
-  try { const j = JSON.parse(await f.text()); if (!j.places) throw 0; DB = j; save(); render(); snackbar('导入成功'); }
+  try { const j = JSON.parse(await f.text()); if (!j.places) throw 0; DB = j; commitAll(); snackbar('导入成功'); }
   catch { snackbar('导入失败'); } e.target.value = '';
 };
 $('#btn-import').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#file-import').click(); } };
-$('#tab-list').onclick = () => { mode = 'list'; render(); };
-$('#tab-top').onclick = () => { mode = 'top'; render(); };
-['#q', '#sort', '#filter-tag', '#filter-price', '#filter-dist', '#filter-mine', '#filter-open'].forEach(s => $(s).addEventListener('input', render));
+el.tabList.onclick = () => { mode = 'list'; renderList(); };
+el.tabTop.onclick = () => { mode = 'top'; renderList(); };
+el.q.addEventListener('input', debounce(renderList, SEARCH_DEBOUNCE_MS));
+[el.sort, el.filterTag, el.filterPrice, el.filterDist, el.filterMine, el.filterOpen].forEach(s => s.addEventListener('input', renderList));
 
 initTheme();
-load().then(() => { render(); setFab(); map.invalidateSize(); });
+load().then(() => { renderMarkers(); renderList(); setFab(); map.invalidateSize(); });
 if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {})); }
