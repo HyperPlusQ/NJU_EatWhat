@@ -97,21 +97,35 @@ function setFab() {
   $('#fab-label').textContent = addMode ? '点地图选点' : '选点添加';
   map.getContainer().style.cursor = addMode ? 'crosshair' : '';
 }
-map.on('click', async (e) => {
+map.on('click', (e) => {
   if (!addMode) return;
-  $('#f-lat').value = e.latlng.lat.toFixed(6);
-  $('#f-lng').value = e.latlng.lng.toFixed(6);
+  const lat = e.latlng.lat.toFixed(6), lng = e.latlng.lng.toFixed(6);
+  $('#f-lat').value = lat;
+  $('#f-lng').value = lng;
   const near = nearestPlace(e.latlng.lat, e.latlng.lng);
-  $('#f-place-name').value = near ? near.name : await guessName(e.latlng);
-  $('#f-hours').value = near?.hours || '';
-  $('#f-phone').value = near?.phone || '';
+  if (near) {
+    $('#f-place-name').value = near.name;
+    $('#f-hours').value = near.hours || '';
+    $('#f-phone').value = near.phone || '';
+  } else {
+    $('#f-place-name').value = '';
+    $('#f-hours').value = '';
+    $('#f-phone').value = '';
+    $('#f-place-name').placeholder = '正在识别地点…';
+    guessName(e.latlng).then((n) => {
+      if (n && !$('#f-place-name').value && $('#f-lat').value === lat && $('#dlg-place').open) $('#f-place-name').value = n;
+    }).finally(() => { $('#f-place-name').placeholder = '如：曼度广场 / 北苑三楼'; });
+  }
   $('#dlg-place').showModal();
 });
 async function guessName(ll) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
   try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${ll.lat}&lon=${ll.lng}&zoom=17&accept-language=zh`).then(x => x.json()).catch(() => null);
+    const r = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${ll.lat}&lon=${ll.lng}&zoom=17&accept-language=zh`, { signal: ctrl.signal }).then(x => x.json()).catch(() => null);
     if (r?.display_name) return r.display_name.split(',').slice(0, 2).join(' ').slice(0, 24);
   } catch {}
+  finally { clearTimeout(timer); }
   return '';
 }
 
