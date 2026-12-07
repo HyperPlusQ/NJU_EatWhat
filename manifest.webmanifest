@@ -1,0 +1,9 @@
+{
+  "name": "NJU EatWhat 南大仙林吃什么",
+  "short_name": "EatWhat",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f6f4ec",
+  "theme_color": "#111827",
+  "icons": []
+}

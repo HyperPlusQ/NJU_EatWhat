@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>NJU EatWhat · 南大仙林吃什么</title>
+<meta name="theme-color" content="#1d1b20" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Noto+Sans+SC:wght@400;500;700;900&display=swap" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..48,400..700,0..1,0&display=swap" />
+<link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+<!-- 全局操作：三个独立悬浮圆钮，互不相连 -->
+<nav class="float-actions" aria-label="全局操作">
+  <button id="btn-theme" class="icon-btn" title="切换浅色 / 深色" aria-label="切换主题"><span class="ms">dark_mode</span></button>
+  <button id="btn-export" class="icon-btn" title="导出" aria-label="导出数据"><span class="ms">download</span></button>
+  <label class="icon-btn" id="btn-import" tabindex="0" role="button" title="导入" aria-label="导入数据"><span class="ms">upload</span><input id="file-import" type="file" accept="application/json" hidden /></label>
+</nav>
+<main class="m3-main">
+  <section class="map-pane" aria-label="美食地图">
+    <div id="map" role="application" aria-label="仙林美食地图"></div>
+    <button id="btn-fab-add" class="fab" aria-pressed="false"><span class="ms">add_location_alt</span><span id="fab-label">选点添加</span></button>
+    <div id="random-card" class="random-card hidden" role="status"></div>
+  </section>
+  <section class="info-pane" aria-label="美食信息">
+    <div class="m3-tabs" role="tablist" aria-label="列表与榜单">
+      <button id="tab-list" role="tab" aria-selected="true" class="tab active"><span class="ms">list</span>列表</button>
+      <button id="tab-top" role="tab" aria-selected="false" class="tab"><span class="ms">trophy</span>榜单</button>
+    </div>
+    <div class="searchbar">
+      <span class="ms search-ic">search</span>
+      <input id="q" type="search" placeholder="搜索食物 / 地点 / 标签" aria-label="搜索食物、地点或标签" />
+    </div>
+    <div class="filters">
+      <select id="sort" title="排序" aria-label="排序方式">
+        <option value="bayes_desc">综合评分 ↓</option>
+        <option value="reviews_desc">评价数 ↓</option>
+        <option value="price_asc">人均 ↑</option>
+        <option value="price_desc">人均 ↓</option>
+        <option value="distance_asc">离南大近 → 远</option>
+        <option value="newest">最新收录</option>
+      </select>
+      <select id="filter-tag" aria-label="标签筛选"><option value="">全部标签</option></select>
+      <select id="filter-price" title="人均上限" aria-label="人均上限">
+        <option value="">人均不限</option>
+        <option value="15">≤ ¥15</option>
+        <option value="25">≤ ¥25</option>
+        <option value="40">≤ ¥40</option>
+        <option value="60">≤ ¥60</option>
+      </select>
+      <select id="filter-dist" title="距离" aria-label="距离筛选">
+        <option value="">距离不限</option>
+        <option value="500">500m 内</option>
+        <option value="1000" selected>1km 内</option>
+        <option value="2000">2km 内</option>
+      </select>
+      <select id="filter-mine" title="我的标记" aria-label="我的标记筛选">
+        <option value="">我的：全部</option>
+        <option value="want">❤️ 想吃</option>
+        <option value="eaten">✅ 吃过</option>
+        <option value="fav">⭐ 收藏</option>
+      </select>
+      <label class="m3-switch"><input type="checkbox" id="filter-open" /><span class="track"><span class="thumb"></span></span>只看营业中</label>
+    </div>
+    <div class="list-head">
+      <button id="btn-random" class="btn-filled"><span class="ms">casino</span>今天吃什么</button>
+    </div>
+    <div id="place-list" class="place-list"></div>
+    <div id="top-list" class="place-list hidden"></div>
+  </section>
+</main>
+<dialog id="dlg-place" aria-labelledby="dlg-place-t">
+  <form method="dialog" class="dlg-body" id="form-place">
+    <h3 id="dlg-place-t">新建地点 / 食物</h3>
+    <label>地点名称 *<input id="f-place-name" required maxlength="40" placeholder="如：曼度广场 / 北苑三楼" /></label>
+    <div class="grid2">
+      <label>营业时间<input id="f-hours" maxlength="20" placeholder="如：10:30-21:30" /></label>
+      <label>电话<input id="f-phone" maxlength="20" /></label>
+    </div>
+    <div class="grid2">
+      <label>纬度<input id="f-lat" readonly /></label>
+      <label>经度<input id="f-lng" readonly /></label>
+    </div>
+    <hr />
+    <label>食物名称 *<input id="f-food-name" required maxlength="40" placeholder="如：黄焖鸡米饭（大份）" /></label>
+    <div class="grid2">
+      <label>人均 / 价格（元）<input id="f-price" type="number" min="0" step="0.5" placeholder="如：18" /></label>
+      <label>标签（空格分隔）<input id="f-tags" maxlength="60" placeholder="如：午餐 下饭 夜宵 素食" /></label>
+    </div>
+    <label>简介<input id="f-desc" maxlength="200" /></label>
+    <menu>
+      <button value="cancel" class="btn-text" formnovalidate>取消</button>
+      <button value="default" class="btn-filled" id="btn-save-place">保存</button>
+    </menu>
+  </form>
+</dialog>
+<dialog id="dlg-food" aria-label="食物详情">
+  <div class="dlg-body" id="food-detail"></div>
+</dialog>
+<div id="snackbar" class="snackbar" role="status" aria-live="polite"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

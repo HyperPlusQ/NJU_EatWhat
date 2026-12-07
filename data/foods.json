@@ -1,0 +1,77 @@
+{
+  "places": [
+    {
+      "id": "p_mandu",
+      "name": "曼度广场",
+      "lat": 32.1162,
+      "lng": 118.9581,
+      "hours": "10:30-21:30",
+      "phone": "",
+      "foods": [
+        {
+          "id": "f_hmj",
+          "name": "黄焖鸡米饭（大份）",
+          "price": 18,
+          "tags": ["午餐", "下饭"],
+          "desc": "辣度适中，加土豆好吃，出餐快",
+          "createdAt": "2026-12-01T00:00:00.000Z",
+          "reviews": [
+            { "id": "r1", "user": "仙林干饭人", "taste": 4, "portion": 4, "value": 4, "queue": 3, "text": "鸡腿肉嫩，分量够。中午要排队。", "createdAt": "2026-12-02" },
+            { "id": "r2", "user": "夜跑选手", "taste": 3, "portion": 3, "value": 3, "queue": 4, "text": "偏咸，适合重口。建议少辣。", "createdAt": "2026-12-03" }
+          ]
+        },
+        {
+          "id": "f_luosi",
+          "name": "螺蛳粉（加炸蛋）",
+          "price": 16,
+          "tags": ["午餐", "夜宵"],
+          "desc": "酸辣过瘾，外带注意密封",
+          "createdAt": "2026-12-01T00:00:00.000Z",
+          "reviews": [
+            { "id": "r3", "user": "嗦粉狂魔", "taste": 5, "portion": 4, "value": 5, "queue": 4, "text": "汤底浓，炸蛋必加！", "createdAt": "2026-12-04" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p_beiyuan",
+      "name": "南大北苑三楼",
+      "lat": 32.1128,
+      "lng": 118.9502,
+      "hours": "06:30-20:00",
+      "phone": "",
+      "foods": [
+        {
+          "id": "f_jiaozi",
+          "name": "牛肉水饺（12只）",
+          "price": 12,
+          "tags": ["早餐", "午餐", "食堂"],
+          "desc": "皮薄馅大，醋+辣椒油是灵魂",
+          "createdAt": "2026-12-01T00:00:00.000Z",
+          "reviews": [
+            { "id": "r4", "user": "早八人", "taste": 4, "portion": 5, "value": 5, "queue": 4, "text": "便宜大碗，早上不用排队。", "createdAt": "2026-12-05" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "p_meishijie",
+      "name": "仙林美食街入口",
+      "lat": 32.1089,
+      "lng": 118.9615,
+      "hours": "17:00-02:00",
+      "phone": "",
+      "foods": [
+        {
+          "id": "f_bbq",
+          "name": "烤饼 + 羊肉串",
+          "price": 20,
+          "tags": ["夜宵", "聚餐"],
+          "desc": "晚上人多，建议拼单",
+          "createdAt": "2026-12-01T00:00:00.000Z",
+          "reviews": []
+        }
+      ]
+    }
+  ]
+}
