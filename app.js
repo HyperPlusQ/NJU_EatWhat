@@ -321,6 +321,74 @@ function openFood(pid, fid) {
   };
 }
 
+// ---------- 浮窗折叠/展开（拖拽小横条，点按切换） ----------
+const pane = $('#info-pane'), grabber = $('#grabber');
+function paneTopFor(collapsed) {
+  const cur = pane.classList.contains('collapsed');
+  pane.classList.toggle('collapsed', collapsed);
+  const t = pane.offsetTop;
+  pane.classList.toggle('collapsed', cur);
+  return t;
+}
+function snapPane(toCollapsed, fromTop) {
+  pane.classList.toggle('collapsed', toCollapsed);
+  grabber.setAttribute('aria-expanded', String(!toCollapsed));
+  const endTop = pane.offsetTop;
+  const startTop = (fromTop ?? endTop);
+  if (startTop === endTop) return;
+  pane.style.top = startTop + 'px';
+  pane.getBoundingClientRect();
+  pane.style.transition = 'top .34s cubic-bezier(.32,.72,0,1)';
+  pane.style.top = endTop + 'px';
+  let done = false;
+  const finish = () => { if (done) return; done = true; pane.style.top = ''; pane.style.transition = ''; pane.removeEventListener('transitionend', finish); };
+  pane.addEventListener('transitionend', finish);
+  setTimeout(finish, 450);
+}
+let drag = null;
+grabber.addEventListener('pointerdown', (e) => {
+  try { grabber.setPointerCapture(e.pointerId); } catch {}
+  const wasCollapsed = pane.classList.contains('collapsed');
+  drag = {
+    startY: e.clientY, startTop: pane.offsetTop, wasCollapsed,
+    expTop: paneTopFor(false), colTop: paneTopFor(true),
+    lastY: e.clientY, lastT: performance.now(), v: 0, moved: false
+  };
+  pane.style.transition = 'none';
+  e.preventDefault();
+});
+grabber.addEventListener('pointermove', (e) => {
+  if (!drag) return;
+  const dy = e.clientY - drag.startY;
+  if (Math.abs(dy) > 4) drag.moved = true;
+  const now = performance.now();
+  drag.v = (e.clientY - drag.lastY) / Math.max(1, now - drag.lastT);
+  drag.lastY = e.clientY; drag.lastT = now;
+  const lo = Math.min(drag.expTop, drag.colTop), hi = Math.max(drag.expTop, drag.colTop);
+  pane.style.top = Math.min(hi, Math.max(lo, drag.startTop + dy)) + 'px';
+  const shouldCollapse = pane.offsetTop > (drag.expTop + drag.colTop) / 2;
+  if (shouldCollapse !== pane.classList.contains('collapsed')) {
+    pane.classList.toggle('collapsed', shouldCollapse);
+    grabber.setAttribute('aria-expanded', String(!shouldCollapse));
+  }
+});
+function endDrag() {
+  if (!drag) return;
+  const d = drag; drag = null;
+  pane.style.transition = '';
+  if (!d.moved) { snapPane(!d.wasCollapsed); return; }
+  let toCollapsed;
+  if (d.v > 0.45) toCollapsed = true;
+  else if (d.v < -0.45) toCollapsed = false;
+  else toCollapsed = pane.offsetTop > (d.expTop + d.colTop) / 2;
+  snapPane(toCollapsed, pane.offsetTop);
+}
+grabber.addEventListener('pointerup', endDrag);
+grabber.addEventListener('pointercancel', endDrag);
+grabber.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); snapPane(!pane.classList.contains('collapsed')); }
+});
+
 // ---------- toolbar ----------
 $('#btn-fab-add').onclick = () => { addMode = !addMode; setFab(); };
 $('#btn-random').onclick = () => {
