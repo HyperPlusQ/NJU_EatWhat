@@ -57,9 +57,11 @@ button{font-family:inherit}
 .grabber span{width:36px;height:4px;border-radius:99px;background:var(--md-outline-variant)}
 .info-pane.collapsed{top:auto}
 .info-pane.collapsed > :not(.grabber):not(.searchbar){display:none}
-.info-pane:not(.collapsed) > .m3-tabs,
-.info-pane:not(.collapsed) > .filters,
-.info-pane:not(.collapsed) > .list-head{animation:rise .32s var(--ease-expressive)}
+/* 展开动效只在 snap 完成时由 JS 挂 .pop 触发一次，拖拽/测量走 .no-anim 不重播 */
+.info-pane.pop > .m3-tabs,
+.info-pane.pop > .filters,
+.info-pane.pop > .list-head{animation:rise .32s var(--ease-expressive)}
+.info-pane.no-anim, .info-pane.no-anim *{animation:none!important}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 .m3-tabs{display:flex;gap:4px;padding:8px 12px 0;position:sticky;top:0;background:var(--md-surface);z-index:5;border-bottom:1px solid var(--md-outline-variant)}
 .tab{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--md-on-surface-variant);font-size:14px;font-weight:500;padding:10px 16px;cursor:pointer;border-bottom:3px solid transparent;border-radius:var(--s-sm) var(--s-sm) 0 0}

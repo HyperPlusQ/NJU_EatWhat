@@ -325,16 +325,23 @@ function openFood(pid, fid) {
 const pane = $('#info-pane'), grabber = $('#grabber');
 function paneTopFor(collapsed) {
   const cur = pane.classList.contains('collapsed');
+  pane.classList.add('no-anim');
   pane.classList.toggle('collapsed', collapsed);
   const t = pane.offsetTop;
   pane.classList.toggle('collapsed', cur);
+  pane.classList.remove('no-anim');
   return t;
 }
 function snapPane(toCollapsed, fromTop) {
+  const startTop = (fromTop ?? pane.offsetTop);
+  pane.style.top = '';
   pane.classList.toggle('collapsed', toCollapsed);
   grabber.setAttribute('aria-expanded', String(!toCollapsed));
   const endTop = pane.offsetTop;
-  const startTop = (fromTop ?? endTop);
+  if (!toCollapsed) {
+    pane.classList.add('pop');
+    setTimeout(() => pane.classList.remove('pop'), 400);
+  }
   if (startTop === endTop) return;
   pane.style.top = startTop + 'px';
   pane.getBoundingClientRect();
