@@ -154,8 +154,8 @@ function toggleMine(kind, fid) {
   if (s.has(fid)) { s.delete(fid); } else { s.add(fid); }
   MINE[kind] = [...s]; commitLists();
 }
-function commitLists() { save(); renderList(); }
-function commitAll() { save(); renderMarkers(); renderList(); }
+function commitLists() { save(); renderList(); if (window.Sync) Sync.pushSoon(); }
+function commitAll() { save(); renderMarkers(); renderList(); if (window.Sync) Sync.pushSoon(); }
 
 // ---------- 8. 筛选快照（每轮渲染只读一次 DOM，距离/评分按次预计算） ----------
 function currentFilters() {
@@ -351,7 +351,7 @@ function openFood(pid, fid) {
     <h4>评价（${f.reviews?.length || 0}）</h4>
     <div>${(f.reviews || []).map(r => `<div class="review"><b>${overall(r).toFixed(1)}★</b>
       <span class="muted">口${r.taste} · 量${r.portion} · 价${r.value} · 队${r.queue}</span>${r.text ? `<br/>${esc(r.text)}` : ''}
-      <div class="u">${esc(r.user || '匿名')} · ${esc((r.createdAt || '').slice(0, 10))} · <a href="#" data-delrev="${r.id}">删除</a></div></div>`).join('') || '<p class="muted">暂无评价</p>'}</div>
+      <div class="u">${esc(r.user || '匿名')} · ${esc((r.createdAt || '').slice(0, 10))} · <a href="#" data-delrev="${r.id}">删除</a> · <a href="#" data-report="${r.id}">举报</a></div></div>`).join('') || '<p class="muted">暂无评价</p>'}</div>
     <hr/><h4>写评价</h4>
     <label>昵称<input id="r-user" maxlength="20" placeholder="如：仙林干饭人" /></label>
     <div class="grid4">
@@ -381,6 +381,7 @@ function openFood(pid, fid) {
     commitLists(); openFood(pid, fid); snackbar('已保存');
   };
   document.querySelectorAll('[data-delrev]').forEach(a => a.onclick = (e) => { e.preventDefault(); f.reviews = f.reviews.filter(r => r.id !== a.dataset.delrev); commitLists(); openFood(pid, fid); });
+  document.querySelectorAll('[data-report]').forEach(a => a.onclick = async (e) => { e.preventDefault(); const reason = prompt('举报原因（可选）'); if (reason === null) return; if (window.Sync) await Sync.report('review', a.dataset.report, reason.trim()); snackbar('已收到'); });
   $('#r-submit').onclick = () => {
     const text = $('#r-text').value.trim();
     f.reviews.unshift({
@@ -498,5 +499,5 @@ el.q.addEventListener('input', debounce(renderList, SEARCH_DEBOUNCE_MS));
 [el.sort, el.filterTag, el.filterPrice, el.filterDist, el.filterMine, el.filterOpen].forEach(s => s.addEventListener('input', renderList));
 
 initTheme();
-load().then(() => { renderMarkers(); renderList(); setFab(); map.invalidateSize(); });
+load().then(() => { renderMarkers(); renderList(); setFab(); map.invalidateSize(); if (window.Sync) Sync.init({ getDB: () => DB, save, renderMarkers, renderList }); });
 if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {})); }

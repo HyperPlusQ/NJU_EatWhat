@@ -1,7 +1,7 @@
 /* 极简离线缓存：缓存 App Shell，不缓存图瓦第三方瓦片 */
-const C = 'eatwhat-v2';
+const C = 'eatwhat-v3';
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(C).then((c) => c.addAll(['./', './index.html', './styles.css', './app.js', './data/foods.json', './manifest.webmanifest'])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(C).then((c) => c.addAll(['./', './index.html', './styles.css', './app.js', './sync.js', './data/foods.json', './data/sync-config.json', './manifest.webmanifest'])).then(() => self.skipWaiting()));
 });
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
